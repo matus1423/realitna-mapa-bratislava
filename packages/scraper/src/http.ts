@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { repoRoot } from '@rmb/db';
 import { isAllowed, loadRobots } from './robots.js';
+import { fetchWithRetry } from './retry.js';
 import { USER_AGENT } from './ua.js';
 
 const CACHE_DIR = resolve(repoRoot, 'data/cache');
@@ -66,7 +67,7 @@ export async function fetchHtml(url: string, opts: FetchOptions = {}): Promise<s
 
   await throttle();
 
-  const res = await fetch(url, {
+  const res = await fetchWithRetry(url, {
     headers: {
       'user-agent': USER_AGENT,
       accept: 'text/html,application/xhtml+xml',

@@ -17,12 +17,17 @@ on:
 jobs:
   crawl:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    # GitHub job pustí najviac 6 h. Zber má vlastný limit (SCRAPE_DEADLINE_MIN
+    # nižšie), aby skončil včas a mapa sa nasadila aj v pomalý deň — 16. 11.
+    # zber trval 5 h a od zabitia ho delilo necelých 30 minút.
+    timeout-minutes: 345
 
     # Zápis netreba — odkedy sa nepublikuje vetva `data`, beh do repa nič
     # nezapisuje. Na verejnom repe je to o to podstatnejšie.
     permissions:
       contents: read
+      # Len na krok „Udržať plán zapnutý“ nižšie — do repa nič nezapisuje.
+      actions: write
 
     steps:
       - uses: actions/checkout@v4
@@ -84,6 +89,7 @@ jobs:
         env:
           SCRAPE_USE_CACHE: '0'
           SCRAPE_DELAY_MS: '1500'
+          SCRAPE_DEADLINE_MIN: '290'
         run: npm run scrape -- --source "${{ steps.pick.outputs.sources }}" --limit 20000 --max-pages 90
 
       # Uložiť hneď po zbere a bez ohľadu na to, čo príde ďalej. Kým bola
@@ -146,6 +152,17 @@ jobs:
             --prod --yes --archive=tgz --token "$VERCEL_TOKEN")
 
           echo "Mapa nasadená: $url" >> "$GITHUB_STEP_SUMMARY"
+
+      # Na verejnom repe GitHub po 60 dňoch bez commitu sám vypne plánované
+      # behy — zber vtedy nepadne, len potichu prestane bežať. Presne to sa
+      # stalo 17.–23. 11. (posledný commit bol 15. 9.). Zapnutie cez API
+      # 60-dňový odpočet vynuluje bez toho, aby sa čokoľvek commitovalo.
+      - name: Udržať plán zapnutý
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/crawl.yml/enable"
 
       - name: Zhrnutie
         if: always()

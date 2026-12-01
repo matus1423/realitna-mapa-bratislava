@@ -1,3 +1,4 @@
+import { fetchWithRetry } from './retry.js';
 import { USER_AGENT } from './ua.js';
 
 interface RobotsRules {
@@ -64,7 +65,8 @@ export async function loadRobots(origin: string): Promise<RobotsRules> {
   const cached = cache.get(origin);
   if (cached) return cached;
 
-  const res = await fetch(`${origin}/robots.txt`, {
+  // Bez opakovania stačil jeden timeout pri robots.txt a celý zdroj padol.
+  const res = await fetchWithRetry(`${origin}/robots.txt`, {
     headers: { 'user-agent': USER_AGENT },
   });
 

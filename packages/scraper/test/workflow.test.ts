@@ -52,3 +52,35 @@ test('dataset sa nesmie publikovať do repa', () => {
   assert.ok(!/checkout -q -b data/.test(kod), 'vetva `data` sa nesmie publikovať');
   assert.ok(!/contents: write/.test(kod), 'beh nemá dôvod zapisovať do verejného repa');
 });
+
+/**
+ * Verejné repo bez commitu 60 dní → GitHub plánované behy potichu vypne.
+ * 17.–23. 11. sa mapa preto vôbec neaktualizovala. Každý beh ich preto
+ * znova zapína, čím sa odpočet vynuluje.
+ */
+test('zber si musí sám udržiavať plán zapnutý', () => {
+  assert.ok(/actions: write/.test(kod), 'bez `actions: write` sa plán nedá zapnúť');
+  assert.ok(
+    /if: always\(\)[\s\S]{0,300}actions\/workflows\/crawl\.yml\/enable/.test(kod),
+    'chýba krok, ktorý po každom behu plán znova zapne',
+  );
+});
+
+/**
+ * Keď zber prekročí timeout jobu, GitHub ho zabije a mapa sa v ten deň
+ * nenasadí. Vlastný limit zberu musí nechať rezervu na export a nasadenie.
+ */
+test('limit zberu musí byť s rezervou pod timeoutom jobu', () => {
+  const timeout = Number(/timeout-minutes: (\d+)/.exec(kod)?.[1]);
+  const deadline = Number(/SCRAPE_DEADLINE_MIN: '(\d+)'/.exec(kod)?.[1]);
+
+  assert.ok(timeout > 0 && timeout <= 360, 'GitHub job dlhší ako 6 h nepustí');
+  assert.ok(deadline > 0, 'zber nemá časový limit');
+  assert.ok(timeout - deadline >= 30, `rezerva ${timeout - deadline} min je primalá`);
+});
+
+test('zlyhaný zber sa raz automaticky zopakuje', () => {
+  const retry = readFileSync(new URL('../../../.github/workflows/retry-crawl.yml', import.meta.url), 'utf8');
+  assert.ok(retry.includes("workflows: ['Zber inzerátov']"), 'opakovanie nesleduje správny workflow');
+  assert.ok(/run_attempt == 1/.test(retry), 'opakovanie sa musí obmedziť na jeden pokus');
+});
