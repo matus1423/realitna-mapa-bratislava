@@ -1,18 +1,23 @@
 name: Zber inzerátov
 
+# Spúšťa ho `start-crawl.yml` cez workflow_dispatch, nie vlastný cron.
+# Plánované behy GitHub odkladal o 5–10 h (cron na 02:17 UTC štartoval
+# až medzi 07:00 a 12:30 UTC), takže mapa bola hotová až poobede.
+# Manuálny štart beží hneď.
+run-name: Zber ${{ inputs.sources || 'denný' }}
+
 on:
-  schedule:
-    # Nepárna minúta a o hodinu skôr zámerne. Pri '0 3 * * *' štartovali behy
-    # reálne až okolo 07:45 UTC — GitHub plánované behy odkladá a celá hodina
-    # je najvyťaženejší čas. Aj keby meškanie ostalo, mapa je hotová skôr.
-    - cron: '17 2 * * *'
-    # topreality si v robots.txt pýta 6 s na request, takže beží raz týždenne
-    - cron: '47 2 * * 0'
   workflow_dispatch:
     inputs:
       sources:
-        description: 'Zoznam zdrojov (prázdne = podľa rozvrhu)'
+        description: 'Zoznam zdrojov (prázdne = denné zdroje)'
         required: false
+
+# Dva behy naraz by si prepisovali databázu v cache — vyhral by ten, čo
+# skončí neskôr, a prácu druhého by zahodil. Ďalší beh preto čaká v rade.
+concurrency:
+  group: zber
+  cancel-in-progress: false
 
 jobs:
   crawl:
@@ -68,17 +73,24 @@ jobs:
 
       - name: Vybrať zdroje
         id: pick
+        env:
+          SOURCES: ${{ inputs.sources }}
         run: |
-          if [ -n "${{ inputs.sources }}" ]; then
-            echo "sources=${{ inputs.sources }}" >> "$GITHUB_OUTPUT"
-          # Pozor: musí sa zhodovať s týždenným cronom hore, znak po znaku.
-          # Inak by nedeľa ticho zbierala rýchle zdroje a topreality by
-          # nezbieral nikto.
-          elif [ "${{ github.event.schedule }}" = "47 2 * * 0" ]; then
-            echo "sources=topreality" >> "$GITHUB_OUTPUT"
-          else
-            echo "sources=nehnutelnosti,zoznamrealit,bazos" >> "$GITHUB_OUTPUT"
+          echo "sources=${SOURCES:-nehnutelnosti,zoznamrealit,bazos}" >> "$GITHUB_OUTPUT"
+
+          # Denný zber má byť na mape do 10:00. Limit zberu sa preto ráta tak,
+          # aby skončil najneskôr o 09:30 bratislavského času (aj v lete).
+          # Inak, napr. pri pomalom topreality alebo ručnom behu poobede,
+          # platí bežných 290 minút.
+          deadline=290
+          if [ -z "$SOURCES" ]; then
+            now=$(date +%s)
+            target=$(TZ=Europe/Bratislava date -d 'today 09:30' +%s)
+            left=$(( (target - now) / 60 ))
+            if [ "$left" -gt 30 ] && [ "$left" -lt "$deadline" ]; then deadline=$left; fi
           fi
+          echo "deadline=$deadline" >> "$GITHUB_OUTPUT"
+          echo "Limit zberu: $deadline min"
 
       # Testy pred zberom: pokazený parser nemá čo prepisovať databázu
       # ani nasadzovať mapu.
@@ -89,7 +101,7 @@ jobs:
         env:
           SCRAPE_USE_CACHE: '0'
           SCRAPE_DELAY_MS: '1500'
-          SCRAPE_DEADLINE_MIN: '290'
+          SCRAPE_DEADLINE_MIN: ${{ steps.pick.outputs.deadline }}
         run: npm run scrape -- --source "${{ steps.pick.outputs.sources }}" --limit 20000 --max-pages 90
 
       # Uložiť hneď po zbere a bez ohľadu na to, čo príde ďalej. Kým bola
@@ -162,7 +174,10 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/crawl.yml/enable"
+        run: |
+          for wf in crawl.yml start-crawl.yml; do
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/$wf/enable"
+          done
 
       - name: Zhrnutie
         if: always()
