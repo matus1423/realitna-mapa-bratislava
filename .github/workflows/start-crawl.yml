@@ -1,0 +1,68 @@
+name: Štart zberu
+
+# GitHub plánované behy odkladá o 5–10 hodín, takže cron na 3:00 ráno
+# znamenal mapu až poobede. Tento štartér sa preto skúša každú hodinu: ten,
+# ktorý reálne dobehne po 02:00 bratislavského času, spustí zber cez
+# workflow_dispatch — a ten GitHub pustí hneď. Zber (~4 h) je tak hotový
+# zhruba do 07:00–08:00 a jeho limit ho aj tak utne o 09:30.
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: start-zberu
+  cancel-in-progress: false
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Spustiť zber, ak ešte dnes nebežal
+        run: |
+          export TZ=Europe/Bratislava
+          hour=$(date +%-H)
+          # Od 02:00 do 17:59. Pred druhou ešte nie (nech je to ráno čerstvé),
+          # neskôr večer už nie — zber by dobehol v noci a zajtra by sa
+          # zbytočne opakoval.
+          if [ "$hour" -lt 2 ] || [ "$hour" -ge 18 ]; then
+            echo "Mimo okna ($hour h) — nič nespúšťam"; exit 0
+          fi
+
+          since=$(date -d 'today 00:00' -u +%Y-%m-%dT%H:%M:%SZ)
+          titles=$(gh run list -w crawl.yml --created ">=$since" -L 50 \
+            --json displayTitle -q '.[].displayTitle')
+
+          if ! grep -qx 'Zber denný' <<<"$titles"; then
+            echo "Spúšťam denný zber"
+            gh workflow run crawl.yml
+          else
+            echo "Denný zber dnes už beží alebo dobehol"
+          fi
+
+          # topreality si pýta 6 s na request, preto len raz týždenne.
+          # Pustí sa hneď tiež, ale vďaka `concurrency` v crawl.yml počká,
+          # kým dobehne denný zber — mapa je tak do 10:00 hotová aj v nedeľu.
+          if [ "$(date +%u)" = 7 ] && ! grep -qx 'Zber topreality' <<<"$titles"; then
+            echo "Nedeľa — spúšťam topreality"
+            # chvíľu počkať, nech je denný zber v rade určite prvý
+            sleep 20
+            gh workflow run crawl.yml -f sources=topreality
+          fi
+
+      # Tento štartér je tiež plánovaný, takže by ho GitHub po 60 dňoch bez
+      # commitu vypol rovnako. Zapína preto seba aj zber pri každom behu.
+      - name: Udržať plán zapnutý
+        if: always()
+        continue-on-error: true
+        run: |
+          for wf in start-crawl.yml crawl.yml; do
+            gh api -X PUT "repos/$GH_REPO/actions/workflows/$wf/enable"
+          done

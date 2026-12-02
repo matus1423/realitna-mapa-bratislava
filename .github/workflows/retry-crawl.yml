@@ -1,0 +1,29 @@
+name: Zopakovať zlyhaný zber
+
+# Zber občas padne na niečom, čo s kódom nesúvisí — 24. 10. GitHub počas behu
+# vypol runner, 15. 11. topreality.sk na chvíľu neodpovedal. Mapa potom stála
+# celý deň. Pri prvom páde preto zber raz zopakujeme; ak padne znova, je to
+# skutočná chyba a ostane červený.
+on:
+  workflow_run:
+    workflows: ['Zber inzerátov']
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Pauza, aby výpadok na strane portálu stihol prejsť.
+      - run: sleep 600
+      - name: Zopakovať zlyhaný job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh run rerun ${{ github.event.workflow_run.id }} --failed

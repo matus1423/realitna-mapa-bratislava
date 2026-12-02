@@ -40,12 +40,27 @@ const BLOCKED_BY_DEFAULT = new Set(['reality']);
 
 const DEFAULT_SOURCES = Object.keys(SOURCES).filter((name) => !BLOCKED_BY_DEFAULT.has(name));
 
+/**
+ * Časový rozpočet celého zberu (`SCRAPE_DEADLINE_MIN`, v minútach od štartu).
+ * Na Actions má job tvrdý strop; keď ho zber prekročí, GitHub ho zabije a
+ * mapa sa v ten deň nenasadí vôbec. Radšej skončíme skôr, uložíme, čo máme,
+ * a zvyšok dotiahne ďalší beh — nezmenené inzeráty sa aj tak preskakujú.
+ */
+const DEADLINE_MIN = Number(process.env.SCRAPE_DEADLINE_MIN ?? 0);
+const deadlineAt = DEADLINE_MIN > 0 ? Date.now() + DEADLINE_MIN * 60_000 : Infinity;
+
+function pastDeadline(): boolean {
+  return Date.now() >= deadlineAt;
+}
+
 interface RunStats {
   saved: number;
   skipped: number;
   failed: number;
   /** Nezmenené inzeráty, ktorým sme detail vôbec nesťahovali. */
   unchanged: number;
+  /** Zber sa zastavil na časovom limite skôr, než prešiel všetko. */
+  cutShort?: boolean;
 }
 
 interface Collected {
@@ -149,6 +164,14 @@ async function scrapeSource(source: Source, limit: number, maxPages: number): Pr
   const stats: RunStats = { saved: 0, skipped: 0, failed: 0, unchanged: unchanged.length };
 
   for (const [index, url] of toFetch.entries()) {
+    if (pastDeadline()) {
+      stats.cutShort = true;
+      console.log(
+        `  ⏱ časový limit ${DEADLINE_MIN} min — končím po ${index}/${toFetch.length} detailoch, ` +
+          'zvyšok dotiahne ďalší beh',
+      );
+      break;
+    }
     const progress = `  [${index + 1}/${toFetch.length}]`;
     try {
       const html = await fetchHtml(url);
@@ -185,6 +208,13 @@ async function scrapeSource(source: Source, limit: number, maxPages: number): Pr
     `\n  ${source.name}: uložených ${stats.saved}, nezmenených ${stats.unchanged}, ` +
       `preskočených ${stats.skipped}, chýb ${stats.failed}`,
   );
+
+  // Nestiahnuté inzeráty nemajú posunutý `scraped_at` — zhasnúť ich by
+  // znamenalo vyhodiť z mapy tisícky živých bytov len preto, že nebol čas.
+  if (stats.cutShort) {
+    console.log('  zmiznuté inzeráty nezhasínam: zber nedobehol pre časový limit');
+    return stats;
+  }
 
   const inDb = countBySource().find((row) => row.source === source.name)?.total ?? 0;
   const verdict = shouldDeactivate({
@@ -230,6 +260,11 @@ async function main(): Promise<void> {
     const source = SOURCES[name];
     if (!source) {
       throw new Error(`Neznámy zdroj "${name}". Dostupné: ${Object.keys(SOURCES).join(', ')}`);
+    }
+
+    if (pastDeadline()) {
+      console.log(`\nZdroj ${name} preskakujem — vypršal časový limit ${DEADLINE_MIN} min`);
+      continue;
     }
 
     const stats = await scrapeSource(source, limit, maxPages);
